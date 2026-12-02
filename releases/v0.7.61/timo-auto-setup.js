@@ -376,7 +376,7 @@ function buildCampaignName(regions,districts,clock=new Date()){
  const districtPart=list.slice(0,2).join('-')+(list.length>2?'외'+(list.length-2)+'곳':'');
  const two=n=>String(n).padStart(2,'0');
  const stamp=''+clock.getFullYear()+two(clock.getMonth()+1)+two(clock.getDate())+'_'+two(clock.getHours())+two(clock.getMinutes())+(batchPlan?'_'+two(clock.getSeconds())+String(clock.getMilliseconds()).padStart(3,'0'):'');
- return (major+regionSuffix+'_'+districtPart+'_'+stamp).slice(0,85);
+ return (major+regionSuffix+'_'+districtPart+(batchPlan?.phone?'_'+batchPlan.phone.slice(-4):'')+'_'+stamp).slice(0,85);
 }
 function validURL(url){
  try{const u=new URL(url);return ['https:','http:'].includes(u.protocol)&&!!u.hostname;}catch{return false;}
@@ -612,7 +612,7 @@ const waitTabReady=(id,limit=25000)=>new Promise(async(resolve,reject)=>{
  try{const tab=await chrome.tabs.get(id);if(tab.status==='complete')end();}catch(e){end(e);}
 });
 $('start').addEventListener('click',async()=>{
- if(staging||slotBusy)return;
+ if(staging||slotBusy||(batchSession&&!integratedLaunch))return;
  staging=true;$('start').disabled=true;
  try{
   // Pull the canonical address freshly from storage before starting the campaign.
@@ -763,6 +763,100 @@ const kindSpecs={
  headers:{path:'features',kind:'headers',label:'헤더용 이미지',max:5},
  overlays:{path:'features',kind:'overlays',label:'오버레이 이미지',max:60}
 };
+
+// Independent phone-image folders; do not overwrite the normal deployment handles or prefs.
+const PHONE_IDS=['1668-3101','1668-2886','1668-3291'];
+const phoneFolders=new Map();
+let phoneFolderBusy=false;
+function phoneFolderKey(phone,kind){
+ if(!PHONE_IDS.includes(phone)||!['headers','overlays'].includes(kind))throw Error('E_PHONE_SET · 지원하지 않는 전화번호 또는 이미지 종류입니다.');
+ return 'phone-image-v1:'+phone+':'+kind;
+}
+async function phoneFiles(phone,kind){
+ const key=phoneFolderKey(phone,kind),h=phoneFolders.get(key);
+ if(!h||await permission(h)!=='granted')throw Error('E_PHONE_FOLDER · '+phone+' '+kindSpecs[kind].label+' 폴더를 연결하고 접근 권한을 허용하세요.');
+ const out=[];
+ for await(const [,child] of h.entries()){
+  if(child.kind==='file'&&ext[kind].test(child.name))out.push(await child.getFile());
+  if(out.length>kindSpecs[kind].max)break;
+ }
+ out.sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true}));
+ if(!out.length||out.length>kindSpecs[kind].max)throw Error('E_PHONE_COUNT · '+phone+' '+kindSpecs[kind].label+' 파일은 1~'+kindSpecs[kind].max+'개여야 합니다.');
+ if(out.some(f=>f.size===0)||out.reduce((s,f)=>s+f.size,0)>200*1024*1024)throw Error('E_PHONE_SIZE · '+phone+' '+kindSpecs[kind].label+' 빈 파일 또는 총 200MB 초과');
+ return out;
+}
+async function loadPhoneFolders(){
+ for(const phone of PHONE_IDS)for(const kind of ['headers','overlays']){
+  const key=phoneFolderKey(phone,kind);
+  let h=await get(key).catch(()=>null);
+  if(!h)h=await backupGet('handle:'+key);
+  if(h?.kind==='directory')phoneFolders.set(key,h);
+ }
+}
+async function renderPhoneFolder(phone,kind){
+ const key=phoneFolderKey(phone,kind),el=$('phoneFolder-'+phone+'-'+kind),h=phoneFolders.get(key);
+ if(!el)return;
+ if(!h){el.textContent='폴더 미연결';return;}
+ try{const fs=await phoneFiles(phone,kind);el.textContent=h.name+' · '+fs.length+'개 · '+fs.map(f=>f.name).join(', ');}
+ catch(e){el.textContent=h.name+' · '+e.message;}
+}
+async function phoneFolderAction(phone,kind,action){
+ if(phoneFolderBusy||batchSession||batchPlan||integratedBusy||staging||transferBusy||slotBusy)return;
+ phoneFolderBusy=true;
+ const status=$('phoneImageStatus'),key=phoneFolderKey(phone,kind);
+ try{
+  if(action==='pick'){
+   const opts={mode:'read',id:'timo-phone-'+phone+'-'+kind};
+   const prior=phoneFolders.get(key);if(prior)opts.startIn=prior;
+   const h=await showDirectoryPicker(opts);
+   // A single identical directory must not be assigned to two different phone numbers.
+   for(const other of PHONE_IDS)if(other!==phone){
+    for(const k of ['headers','overlays']){
+     const existing=phoneFolders.get(phoneFolderKey(other,k));
+     if(existing&&await h.isSameEntry(existing))throw Error(other+' 번호에 이미 등록된 폴더입니다. 번호별 폴더를 구분하세요.');
+    }
+   }
+   await put(key,h);await backupPut('handle:'+key,h);
+   phoneFolders.set(key,h);
+  }else{
+   const h=phoneFolders.get(key);
+   if(!h||await permission(h,true)!=='granted')throw Error('폴더를 먼저 연결하고 읽기 권한을 허용하세요.');
+  }
+  status.textContent=phone+' · '+kindSpecs[kind].label+' 설정 저장 완료';
+ }catch(e){if(e.name!=='AbortError')status.textContent='설정 실패: '+e.message;}
+ finally{phoneFolderBusy=false;await renderPhoneFolder(phone,kind);}
+}
+async function inspectPhoneAssets(phone){
+ if(!PHONE_IDS.includes(phone))throw Error('E_PHONE_SET · 전화번호를 선택하세요.');
+ if(phoneFolderBusy)throw Error('이미지 폴더 설정이 끝난 뒤 실행하세요.');
+ const headers=await phoneFiles(phone,'headers'),overlays=await phoneFiles(phone,'overlays');
+ return {phone,headers,overlays};
+}
+function initPhoneFolders(){
+ const root=$('phoneImageSets');if(!root)return;
+ for(const phone of PHONE_IDS){
+  const section=document.createElement('div');section.style.cssText='border:1px solid #d6e0ef;border-radius:8px;padding:9px;margin:7px 0';
+  const title=document.createElement('strong');title.textContent=phone;section.append(title);
+  for(const kind of ['headers','overlays']){
+   const row=document.createElement('div');row.className='row';
+   const name=document.createElement('span');name.textContent=kindSpecs[kind].label;
+   const pickBtn=document.createElement('button');pickBtn.type='button';pickBtn.textContent='폴더 선택 / 변경';pickBtn.onclick=()=>phoneFolderAction(phone,kind,'pick');
+   const allowBtn=document.createElement('button');allowBtn.type='button';allowBtn.textContent='접근 권한 확인';allowBtn.onclick=()=>phoneFolderAction(phone,kind,'allow');
+   const info=document.createElement('div');info.id='phoneFolder-'+phone+'-'+kind;info.className='small';info.textContent='폴더 확인 중';info.style.overflowWrap='anywhere';
+   row.append(name,pickBtn,allowBtn);section.append(row,info);
+  }
+  root.append(section);
+ }
+ return loadPhoneFolders().then(()=>Promise.all(PHONE_IDS.flatMap(phone=>['headers','overlays'].map(kind=>renderPhoneFolder(phone,kind))))).catch(e=>{$('phoneImageStatus').textContent='번호별 이미지 설정 불러오기 실패: '+e.message;});
+}
+function batchFeatureFiles(kind){
+ if(!batchPlan?.phone||!['headers','overlays'].includes(kind))return null;
+ if(batchSession?.phoneAssets?.phone!==batchPlan.phone)throw Error('E_PHONE_MISMATCH · 작업 번호와 이미지 세트 번호가 다릅니다.');
+ const fs=batchSession.phoneAssets[kind];
+ if(!Array.isArray(fs)||!fs.length)throw Error('E_PHONE_FOLDER · 해당 번호 이미지 세트가 없습니다.');
+ return fs;
+}
+
 const statusAsset=(message,bad=false)=>{
  $('assetStatus').className='status'+(bad?' err':'');
  $('assetStatus').textContent=message;
@@ -898,10 +992,13 @@ async function transferFiles(kind,options={}){
      {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})];
  }else{
    const key=kind;
+   const phoneAssets=batchFeatureFiles(kind);
+   if(phoneAssets){fs=phoneAssets;}else{
    if(!handles[key])throw Error('E_FOLDER_MISSING · '+spec.label+' 폴더가 실제로 연결되지 않았습니다.'+(folderPath(key)?' 저장된 경로: '+folderPath(key)+'.':'')+' [폴더 선택 / 변경]으로 접근을 연결해 주세요.');
    const p=await permission(handles[key]);
    if(p!=='granted')throw Error('E_FOLDER_PERMISSION · '+spec.label+' 폴더 접근 권한을 다시 허용하세요.');
    fs=await files(key);
+   }
    if(kind==='references'&&batchPlan?.bodyEnabled){
      const prepared=batchReferenceCache?.job===batchPlan?batchReferenceCache.prepared:
        await prepareRegionReferences(fs,batchPlan);
@@ -1030,6 +1127,7 @@ async function preflightIntegratedAssets(){
  if(normalizeRegions(workbook.regions)!==normalizeRegions(context.regions))
    throw Error('E_WORKBOOK_REGION · 제목 XLSX의 배포지역이 현재 선택과 다릅니다.');
  for(const key of ['headers','overlays']){
+  if(batchPlan?.phone){batchFeatureFiles(key);continue;}
   if(!prefs[key==='headers'?'useHeaders':'useOverlays'])continue;
   if(!handles[key]||await permission(handles[key])!=='granted')throw Error('E_FEATURE_PERMISSION · '+kindSpecs[key].label+' 폴더를 연결하고 권한을 허용하세요.');
   const fs=await files(key);
@@ -1344,8 +1442,8 @@ async function runIntegratedOnce(){
    statusAsset('통합 업로드 3/3 · 제목 전송 중…');
    const titleTransfer=await transferFiles('titles',transferOptions);
    await acknowledgeTimoDialog(titleTransfer.tabId,'upload');
-   if(prefs.useHeaders){const header=await transferFiles('headers',transferOptions);await acknowledgeTimoDialog(header.tabId,'upload');}
-   if(prefs.useOverlays){const overlay=await transferFiles('overlays',transferOptions);await acknowledgeTimoDialog(overlay.tabId,'upload');}
+   if(batchPlan?.phone||prefs.useHeaders){const header=await transferFiles('headers',transferOptions);await acknowledgeTimoDialog(header.tabId,'upload');}
+   if(batchPlan?.phone||prefs.useOverlays){const overlay=await transferFiles('overlays',transferOptions);await acknowledgeTimoDialog(overlay.tabId,'upload');}
    statusAsset('자료 선택칸 전송 완료 · 신규 배포 '+saved.id+'의 [진행] 및 예상된 확인창을 자동 처리합니다.');
    const begun=await startExactNewCampaign(saved);
    statusAsset('캠페인 자동 진행 확인 · 신규 배포 ID '+saved.id+
@@ -1370,11 +1468,11 @@ async function runIntegratedOnce(){
    syncManualCampaignId(false);
  }
 }
-$('runAll').addEventListener('click',()=>runIntegratedOnce().catch(()=>{}));
+$('runAll').addEventListener('click',()=>{if(!batchSession)runIntegratedOnce().catch(()=>{});});
 
 for(const [kind,button] of [['images','uploadImageSet'],['references','uploadReferenceSet'],['titles','uploadTitleSet'],['headers','uploadHeaderSet'],['overlays','uploadOverlaySet']]){
  $(button).addEventListener('click',async()=>{
-   if(transferBusy||integratedBusy||slotBusy)return;
+   if(batchSession||transferBusy||integratedBusy||slotBusy)return;
    transferBusy=true;
    for(const id of ['uploadImageSet','uploadReferenceSet','uploadTitleSet','uploadHeaderSet','uploadOverlaySet'])$(id).disabled=true;
    try{await transferFiles(kind);}
@@ -1422,6 +1520,7 @@ syncManualCampaignId();
 setupFolding();
 let slotBusy=false;
 const setupReady=init();
+const phoneFoldersReady=initPhoneFolders();
 
 function writeSlotWorkbook(workbook){
  return new Promise((resolve,reject)=>{
@@ -1448,7 +1547,7 @@ async function renderSlots(){
 }
 
 async function runSlotAction(action){
- if(slotBusy||staging||integratedBusy||transferBusy)return;
+ if(batchSession||slotBusy||staging||integratedBusy||transferBusy)return;
  slotBusy=true;
  $('timoSlots').querySelectorAll('button,select,input').forEach(node=>node.disabled=true);
  document.querySelector('.layout').inert=true;
@@ -1540,18 +1639,23 @@ window.timoBatchBridge={
    const processed=await prepareRegionReferences(source,{...job,bodyEnabled:true});
    return {city:job.shortName,count:processed.files.length,details:processed.summaries};
  },
- async begin(){
-  if(batchSession||integratedBusy||staging||transferBusy||slotBusy)throw Error('일괄배포가 이미 진행 중입니다.');
+ async inspectPhone(phone){await phoneFoldersReady;const a=await inspectPhoneAssets(phone);return {phone,headers:a.headers.map(f=>f.name),overlays:a.overlays.map(f=>f.name)};},
+ async begin(options={}){
+  if(phoneFolderBusy||batchSession||integratedBusy||staging||transferBusy||slotBusy)throw Error('일괄배포가 이미 진행 중입니다.');
   await setupReady;
   const generator=window.parent.document.getElementById('generator')?.contentWindow;
   if(!generator?.timoBatchBuildRegionTemplate||!generator.timoIsRegionMode?.())
     throw Error('제목 생성 탭에서 제목 기준을 지역명으로 선택하고 랜덤·고정 단어를 설정하세요.');
   const originalWorkbook=await readTitleWorkbook().catch(()=>null);
-  batchSession={originalPrefs:{...takeForm()},originalContext:{...context},originalWorkbook,
+  await phoneFoldersReady;
+  const phone=options.phone||'';
+  const phoneAssets=phone?await inspectPhoneAssets(phone):null;
+  batchSession={originalPrefs:{...takeForm()},originalContext:{...context},originalWorkbook,phone,phoneAssets,
     tabId:null,activeRunTabId:null,retainedErrorTabs:[],tabLimitReached:false};
  },
  async one(job,onPrepared){
   if(!batchSession||batchPlan)throw Error('일괄배포 작업 상태가 올바르지 않습니다.');
+  if((job.phone||'')!==batchSession.phone)throw Error('E_PHONE_MISMATCH · 배포 작업과 등록 이미지 세트 번호가 다릅니다.');
   if(batchSession.tabLimitReached)throw Error('E_BATCH_TAB_LIMIT · 오류 확인용 브라우저 탭을 정리하지 못해 추가 배포를 중단했습니다. 남아 있는 티모 탭을 확인한 뒤 다시 실행하세요.');
   if(!/^[가-힣]{2,12}$/.test(job.shortName)||!/^[가-힣]{2,20}$/.test(job.formalName))throw Error('지역명 형식 오류');
   const url=new URL(job.placeUrl);
@@ -1563,7 +1667,7 @@ window.timoBatchBridge={
     districts:[job.formalName],titlesCount:generated.titleCount,uniqueComplexCount:null,updatedAt:new Date().toISOString()};
   const workbook={blob:generated.blob,titleCount:generated.titleCount,uniqueComplexCount:null,
     regions:newContext.regions,createdAt:new Date().toISOString()};
-  if(typeof onPrepared==='function')await onPrepared({filename:job.provinceShort+'_'+job.shortName+'.xlsx',generated,workbook});
+  if(typeof onPrepared==='function')await onPrepared({filename:job.provinceShort+'_'+job.shortName+(job.phone?'_'+job.phone.slice(-4):'')+'.xlsx',generated,workbook});
   await writeSlotWorkbook(workbook);
   context=newContext;
   prefs={...prefs,placeUrls:job.placeUrl,dailyLimit:String(job.dailyLimit),postLimit:String(job.postLimit),districts:job.formalName};
@@ -1572,7 +1676,7 @@ window.timoBatchBridge={
   batchPlan=job;
   try{
     const result=await runIntegratedOnce();
-    return {...result,filename:job.shortName+'.xlsx',generated,job};
+    return {...result,filename:job.shortName+(job.phone?'_'+job.phone.slice(-4):'')+'.xlsx',generated,job};
   }finally{
     batchPlan=null;
   }

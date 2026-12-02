@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "티모 제목 템플릿 생성기",
-  "description": "검색 분석기 번호별 후보 JSON 검수·지역 선택 · 기존 인구 및 배포 이력 유지",
+  "description": "번호별 헤더·오버레이 이미지 세트 · 지역별 독립 배포 이력",
   "version": "0.7.61",
   "action": {
     "default_title": "티모 제목 템플릿 생성기",

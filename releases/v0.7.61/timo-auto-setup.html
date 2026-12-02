@@ -113,7 +113,6 @@ body.batch-view #timoBatchPanel.tm-folded>:not(h2){display:block!important}
  <div style="flex:1;min-width:170px"><label for="batchOffice">대상 플레이스 지사</label><select id="batchOffice" style="width:100%;padding:9px"></select></div>
 </div>
 </div>
-<div class="batch-editor" style="margin:8px 0"><label for="batchNrmFile" style="font-weight:700">검색 분석기 미노출 후보 불러오기 (번호별 JSON)</label><input type="file" id="batchNrmFile" accept=".json,application/json"><div id="batchNrmStatus" class="status" aria-live="polite" style="white-space:pre-wrap">Google Drive의 NaverRankMonitor/handoff/targets_번호.json 선택 · 최근 48시간 자료만 검수 · 자동 발행 없음</div></div>
 <section id="batchMixedPanel" class="batch-editor" style="display:none" aria-label="전국 혼합 배포 지역 선택 및 플레이스 매칭">
  <h2>전국 혼합 일괄배포 · 지역 선택</h2>
  <p class="small">시·도별 선택 목록에서 시·군과 광역시를 함께 체크합니다. 선택한 지역은 시·도를 바꿔도 유지되며, 광역시는 시 전체를 한 캠페인으로 처리합니다. <b>현재 선택한 곳만 배포</b>합니다.</p>
@@ -136,6 +135,15 @@ body.batch-view #timoBatchPanel.tm-folded>:not(h2){display:block!important}
  <div style="flex:1;min-width:120px"><label for="batchTotalLimit">전체 제한</label><input id="batchTotalLimit" type="number" value="100" min="1" max="100000"></div>
 </div>
 <p class="small" id="batchPersistHelp"><b>자동 저장:</b> 최소 인구·제목 수·하루/전체 제한·시·도별 선택 지역·전국 혼합 선택·지사 매칭을 브라우저에 저장하고, 업데이트 후 다시 불러옵니다. 과거 캠페인 시작 기록도 유지됩니다. 확장 프로그램을 제거하거나 다른 크롬 프로필로 이동하면 저장값이 이전되지 않을 수 있습니다.</p>
+<section class="batch-editor" aria-label="전화번호별 이미지 세트 및 수동 지역 배포">
+<h2>전화번호별 헤더·오버레이 이미지</h2>
+<p class="small">번호별 폴더는 최초 한 번 연결합니다. 기존 공통 이미지 설정 및 일반 배포 이력은 변경하지 않습니다. 아래 번호를 선택하면 현재 선택한 지역에 해당 번호의 이미지 두 종류를 사용해 <b>새 캠페인</b>을 등록합니다. 검색 분석기 연동은 아직 적용되지 않았습니다.</p>
+<label for="batchPhone">이번 배포 이미지 번호</label>
+<select id="batchPhone" style="width:100%"><option value="">기존 일반 배포 (공통 이미지)</option><option value="1668-3101">1668-3101</option><option value="1668-2886">1668-2886</option><option value="1668-3291">1668-3291</option></select>
+<details><summary>번호별 이미지 폴더 6개 등록 / 변경</summary><div id="phoneImageSets"></div></details>
+<div id="phoneImageStatus" class="status" aria-live="polite">번호별 폴더를 연결하세요. 헤더 1~5장, 오버레이 PNG 1~60장.</div>
+<p class="small">번호별 시작 이력은 지역+전화번호 기준으로 저장합니다. 이전 일반 배포 완료 기록은 번호별 배포를 차단하지 않습니다. 이미 등록한 번호를 다시 배포할 경우 기존 재배포 옵션을 확인하세요. 실제 번호가 맞는 이미지를 선택했는지는 직접 확인해야 합니다.</p>
+</section>
 <section class="batch-editor" id="batchTitleEditor" aria-label="공통 제목 설정">
 <h2>제목 설정 · 기존 제목 생성기와 실시간 공유</h2>
 <p class="small">이곳에서 변경하면 1. 제목 생성의 지역명 제목 설정에도 동일하게 저장됩니다. 지역별 제목은 이 설정으로 새로 생성합니다.</p>

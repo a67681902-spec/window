@@ -65,6 +65,8 @@ const restoreNumeric=(key,value,min,max)=>{
 };
 
 const cityKey=(province,formalName)=>province+'|'+formalName;
+const jobHistoryKey=j=>cityKey(j.provinceShort,j.formalName)+(j.phone?'|'+j.phone:'');
+const batchPhone=()=>{const v=$('batchPhone').value;if(!['','1668-3101','1668-2886','1668-3291'].includes(v))throw Error('전화번호 선택 오류');return v;};
 // Exact national snapshot independently summed from all 3,621 rows of the user's 2026-10-31 CSV.
 // Used only to restore a matching historical filename when its original source text was not saved.
 const OCT2026_FILENAME='행정안전부_지역별(행정동) 성별 주민등록 인구증감_20261031.csv';
@@ -446,16 +448,16 @@ function getJobs(){
  const rows=(mixed?mixedEligibleRows().filter(r=>mixedSelected.has(cityKey(r.province,r.formalName))):
    provinceRows().filter(r=>selected.has(cityKey(r.province,r.formalName))));
  if(!rows.length)throw Error('배포할 지역을 하나 이상 선택하세요.');
- const options=bodyOptions(),knownCities=allRows().map(item=>stripSuffix(item.formalName));
+ const options=bodyOptions(),knownCities=allRows().map(item=>stripSuffix(item.formalName)),phone=batchPhone();
  // Resolve and validate every Place URL before the first TiMO campaign is created.
  return rows.map(row=>{
   const target=mixed?resolveMixedOffice(row.province):{office,placeUrl:OFFICE_URLS[office]};
-  return {...options,knownCities,provinceShort:row.province,provinceFull:PROVINCES[row.province],formalName:row.formalName,
+  return {...options,knownCities,phone,provinceShort:row.province,provinceFull:PROVINCES[row.province],formalName:row.formalName,
    shortName:stripSuffix(row.formalName),population:row.population,titleCount,dailyLimit,postLimit,
    office:target.office,placeUrl:target.placeUrl};
  });
 }
-function formatPreview(jobs){return jobs.map((j,i)=>`${i+1}. ${j.provinceFull} ${j.formalName===j.provinceFull?'':j.formalName} → ${j.shortName} | 제목 ${j.titleCount} | 하루 ${j.dailyLimit} / 전체 ${j.postLimit} | ${j.office} · ${j.placeUrl} | 하단 태그·생성 키워드 ${j.tagPrefixEnabled?'전부 지역명 포함':'기존'} | 지역 원고 ${j.bodyEnabled?'지역 '+j.bodyMinCount+' / 샷시 '+j.shatsiMinCount+' / 샤시 '+j.shasiMinCount+'회':'원본'}`).join('\n');}
+function formatPreview(jobs){return jobs.map((j,i)=>`${i+1}. ${j.provinceFull} ${j.formalName===j.provinceFull?'':j.formalName} → ${j.shortName}${j.phone?' | 이미지 번호 '+j.phone:''} | 제목 ${j.titleCount} | 하루 ${j.dailyLimit} / 전체 ${j.postLimit} | ${j.office} · ${j.placeUrl} | 하단 태그·생성 키워드 ${j.tagPrefixEnabled?'전부 지역명 포함':'기존'} | 지역 원고 ${j.bodyEnabled?'지역 '+j.bodyMinCount+' / 샷시 '+j.shatsiMinCount+' / 샤시 '+j.shasiMinCount+'회':'원본'}`).join('\n');}
 async function saveWorkbook(info){
  if(!folder)return;
  if((await folder.queryPermission({mode:'readwrite'}))!=='granted')throw Error('제목 저장 폴더 쓰기 권한을 다시 허용하세요.');
@@ -472,15 +474,20 @@ async function run(){
  busy=true;stopRequested=false;
  $('batchStart').disabled=true;
  $('batchIncludeCompleted').disabled=true;
+ $('batchPhone').disabled=true;
+ $('phoneImageSets').inert=true;
  $('batchMode').disabled=true;
  $('batchMixedProvince').disabled=true;
  let sessionStarted=false,finished=0,failed=0;const failureList=[];
  try{
   const jobs=getJobs();
+  const phone=jobs[0].phone||'';
+  const assets=phone?await window.timoBatchBridge.inspectPhone(phone):null;
+  const imageSummary=assets?'\n\n이미지 번호: '+phone+'\n헤더: '+assets.headers.join(', ')+'\n오버레이: '+assets.overlays.join(', ')+'\n기존 일반 배포와 번호별 이력은 별개입니다. 신규 캠페인을 만듭니다.':'';
   const old=await history();
-  const completed=jobs.filter(j=>old[cityKey(j.provinceShort,j.formalName)]?.status==='prepared');
+  const completed=jobs.filter(j=>old[jobHistoryKey(j)]?.status==='prepared');
   const includeCompleted=$('batchIncludeCompleted').checked;
-  const uncertain=jobs.filter(j=>['running','review'].includes(old[cityKey(j.provinceShort,j.formalName)]?.status));
+  const uncertain=jobs.filter(j=>['running','review'].includes(old[jobHistoryKey(j)]?.status));
   // Existing start records do not verify actual publication or header content.
   const pending=includeCompleted?jobs:jobs.filter(j=>!completed.includes(j));
   const republished=includeCompleted?completed.length:0,skipped=jobs.length-pending.length;
@@ -489,15 +496,15 @@ async function run(){
   const retryMessage=uncertain.length
     ?'\n\n[이전 실패·중단 신규 재등록] '+uncertain.map(j=>j.shortName).join(', ')+
       '\n이전에 일부 등록된 캠페인이 있다면 중복 생성될 수 있습니다.':'';
-  if(!confirm((mixedMode()?'전국 혼합':'시·도별')+' 지역 자동 신규 등록·실행\n\n'+counts+'\n\n'+formatPreview(pending)+retryMessage+
+  if(!confirm((mixedMode()?'전국 혼합':'시·도별')+' 지역 자동 신규 등록·실행\n\n'+counts+'\n\n'+formatPreview(pending)+imageSummary+retryMessage+
     '\n\n[저장] → [등록] → 이미지·원고·제목 업로드 → [진행]을 자동 처리합니다.'+
     '\n기존 캠페인은 그대로 유지되고 새 캠페인이 생성됩니다. 실제 자동 게시가 시작될 수 있습니다. 계속할까요?'))return;
   if(republished>0&&!confirm('중복 배포 최종 확인\n\n이전 시작 확인된 '+republished+'개 지역에 새 캠페인을 다시 등록합니다.\n기존 캠페인·게시물은 그대로 남습니다. 계속 진행하시겠습니까?'))return;
   status('일괄배포 시작 · '+counts+'\n브라우저 탭: 정상 작업 탭 1개 재사용 · 오류 확인 탭 최대 2개 유지');
-  await window.timoBatchBridge.begin();sessionStarted=true;
+  await window.timoBatchBridge.begin({phone});sessionStarted=true;
   for(const j of pending){
    if(stopRequested){status('사용자가 중단을 요청했습니다. 완료 '+finished+'곳');break;}
-   const id=cityKey(j.provinceShort,j.formalName);
+   const id=jobHistoryKey(j);
    const current=await history();
    const previous=current[id]||{};
    const previousRuns=Array.isArray(previous.previousRuns)?previous.previousRuns.slice(-49):[];
@@ -509,7 +516,7 @@ async function run(){
      completedAt:previous.completedAt||'',failedAt:previous.failedAt||'',
      error:String(previous.error||'')
    });
-   current[id]={status:'running',startedAt:new Date().toISOString(),office:j.office,previousRuns:previousRuns.slice(-50)};
+   current[id]={status:'running',startedAt:new Date().toISOString(),office:j.office,...(j.phone?{phone:j.phone}:{}),previousRuns:previousRuns.slice(-50)};
    await saveHistory(current);
    status(j.formalName+' 등록 진행 중 · '+(finished+1)+'/'+pending.length+' · 제목 → 캠페인 → 파일 등록');
    try{
@@ -541,6 +548,8 @@ async function run(){
   if(sessionStarted)await window.timoBatchBridge.end().catch(e=>status('설정 원복 실패: '+e.message,true));
   busy=false;
   $('batchIncludeCompleted').disabled=false;
+  $('batchPhone').disabled=false;
+  $('phoneImageSets').inert=false;
   $('batchMode').disabled=false;
   $('batchMixedProvince').disabled=false;
   render();
@@ -557,66 +566,7 @@ async function openTimoCampaignList(){
  }
 }
 
-
-function parseNrmReview(payload,now=Date.now()){
- const words=['샷시','그린리모델링','샷시교체'], modes=['all_zero','any_zero','minimum','top'];
- const provinces='서울 부산 대구 인천 광주 대전 울산 세종 경기 강원 충북 충남 전북 전남 경북 경남 제주'.split(' ');
- const metros=provinces.slice(0,8);
- const age=t=>{const n=Date.parse(t);return Number.isFinite(n)&&n<=now+300000&&now-n<=48*3600000;};
- if(!payload||payload.schema!=='nrm-timo-review-v1'||payload.device!=='모바일'||payload.review_required!==true||!/^(\d{4})-(\d{4})$/.test(payload.phone||'')||!modes.includes(payload.mode)||!Array.isArray(payload.targets)||payload.targets.length>161)throw Error('지원하지 않는 검색 분석기 배포 대상 JSON입니다.');
- if(!age(payload.generated_at))throw Error('대상 목록이 48시간을 초과했거나 시간이 잘못되었습니다. 검색 분석기에서 최신 목록을 저장하세요.');
- const minimum=payload.minimum,top=payload.top_rank;
- if(!Number.isInteger(minimum)||minimum<1||minimum>100||!Number.isInteger(top)||top<1||top>100)throw Error('선정 기준이 올바르지 않습니다.');
- const valid=[],stale=[],seen=new Set();
- for(const t of payload.targets){
-  if(!t||t.phone!==payload.phone||t.review_required!==true||!provinces.includes(t.province)||typeof t.city!=='string'||(metros.includes(t.province)?t.city!=='' : !/^[가-힣]{1,12}$/.test(t.city))||t.region_id!==(t.city?t.province+'/'+t.city:t.province)||seen.has(t.region_id)||!t.results||!Array.isArray(t.keywords))throw Error('지역 또는 전화번호 데이터 불일치');
-  seen.add(t.region_id);
-  const checks=words.map(w=>{
-   const x=t.results[w];
-   if(!x||!Number.isInteger(x.count)||x.count<0||!Array.isArray(x.ranks)||x.ranks.length!==x.count||new Set(x.ranks).size!==x.count||x.ranks.some(r=>!Number.isInteger(r)||r<1)||x.state!==(x.count?'노출 확인':'미노출 후보'))throw Error('미검색·미완료 또는 판별 불확실 결과가 포함되어 있습니다.');
-   return x;
-  });
-  const bad=words.filter((w,i)=>payload.mode==='top'?!checks[i].ranks.some(r=>r<=top):payload.mode==='minimum'?checks[i].count<minimum:checks[i].count===0);
-  if(!bad.length||(payload.mode==='all_zero'&&bad.length!==3)||t.keywords.length!==bad.length||bad.some(w=>!t.keywords.includes(w)))throw Error('배포 선정 기준과 검색 결과가 일치하지 않습니다.');
-  if(checks.some(x=>!age(x.time))){stale.push(t.region_id);continue;}
-  valid.push({province:t.province,city:t.city,region_id:t.region_id});
- }
- return {phone:payload.phone,mode:payload.mode,generated_at:payload.generated_at,targets:valid,stale};
-}
-async function importNrmTargets(event){
- const input=event.target,file=input.files?.[0];input.value='';
- if(!file||busy)return;
- try{
-  if(file.size>2000000)throw Error('대상 목록 파일이 너무 큽니다.');
-  if(!imported?.entries)throw Error('기존 전국 인구 CSV를 먼저 불러오세요.');
-  const plan=parseNrmReview(JSON.parse(await file.text()));
-  const all=allRows(),eligible=new Set(mixedEligibleRows().map(x=>cityKey(x.province,x.formalName)));
-  const matches=[],missing=[],filtered=[];
-  for(const t of plan.targets){
-   const candidates=all.filter(x=>x.province===t.province&&(t.city?stripSuffix(x.formalName)===stripSuffix(t.city):isMetro(t.province)));
-   if(candidates.length!==1){missing.push(t.region_id);continue;}
-   const row=candidates[0],key=cityKey(row.province,row.formalName);
-   if(!eligible.has(key)){filtered.push(t.region_id);continue;}
-   matches.push({row,key});
-  }
-  const previous=await history(),prepared=matches.filter(x=>previous[x.key]?.status==='prepared').length;
-  const names=matches.map(x=>x.row.province+' '+x.row.formalName);
-  const detail='전화번호: '+plan.phone+'\n검색 결과 시각: '+plan.generated_at+'\n선택 가능 '+matches.length+'곳 / 인구 기준 제외 '+filtered.length+'곳 / 지역 미매칭 '+missing.length+'곳 / 오래된 검색 '+plan.stale.length+'곳\n기존 시작 확인 이력 '+prepared+'곳(기본 제외)\n'+names.join(' · ')+(filtered.length?'\n인구 기준 제외: '+filtered.join(' · '):'')+(missing.length?'\n미매칭: '+missing.join(' · '):'')+(plan.stale.length?'\n오래된 검색: '+plan.stale.join(' · '):'');
-  $('batchNrmStatus').textContent=detail;
-  if(!matches.length)return status('선택 가능한 검색 분석기 후보가 없습니다. 기존 선택과 이력 유지.',true);
-  if(busy)return;
-  if(!confirm('검색 분석기 대상 선택 검수\n\n'+plan.phone+' 번호의 캠페인인지 직접 확인하세요.\n선택 가능 '+matches.length+'곳 · 기존 시작 확인 '+prepared+'곳 · 제외 '+(filtered.length+missing.length+plan.stale.length)+'곳\n'+names.slice(0,35).join(', ')+(names.length>35?' 외 '+(names.length-35)+'곳':'')+'\n\n현재 혼합 지역 선택만 교체합니다. 인구 자료·지사 매칭·캠페인 및 이력은 유지합니다. 기존 시작 확인 지역은 기본 제외합니다. 발행하지 않습니다. 계속할까요?'))return;
-  if(busy)return;
-  const prior={selection:mixedSelected,mode:$('batchMode').value,province:$('batchMixedProvince').value,repeat:$('batchIncludeCompleted').checked};
-  mixedSelected=new Set(matches.map(x=>x.key));$('batchMode').value='mixed';$('batchMixedProvince').value=matches[0].row.province;$('batchIncludeCompleted').checked=false;
-  try{await saveMixedConfig();}catch(e){mixedSelected=prior.selection;$('batchMode').value=prior.mode;$('batchMixedProvince').value=prior.province;$('batchIncludeCompleted').checked=prior.repeat;render();throw e;}
-  render();await persistBatchPrefs();$('batchNrmStatus').textContent=detail+'\n선택 적용 완료. '+plan.phone+' 번호의 헤더·오버레이·캠페인 설정 및 이전 이력을 확인한 후 기존 미리보기를 사용하세요.';
-  status('검색 분석기 대상 '+matches.length+'곳 선택 완료 · 기존 이력 유지 · 발행 미실행');
- }catch(e){$('batchNrmStatus').textContent='불러오기 실패: '+e.message;status('검색 분석기 목록 오류: '+e.message,true);}
-}
-
 function init(){
- $('batchNrmFile').addEventListener('change',importNrmTargets);
  $('batchTagPreview').addEventListener('click',previewBottomTags);
  $('batchReferencePreview').addEventListener('click',previewReferenceText);
  for(const id of ['batchRegionBodyEnabled','batchBodyMinCount','batchShatsiMinCount','batchShasiMinCount','batchTagPrefixEnabled'])$(id).addEventListener('change',saveBodyOptions);
@@ -702,10 +652,13 @@ function init(){
  $('batchPreview').addEventListener('click',async()=>{
   try{
    const jobs=getJobs(),old=await history();
-   const completed=jobs.filter(j=>old[cityKey(j.provinceShort,j.formalName)]?.status==='prepared').length;
+   const phone=jobs[0].phone||'';
+   const a=phone?await window.timoBatchBridge.inspectPhone(phone):null;
+   const imageInfo=a?'\n번호 '+phone+' · 헤더 '+a.headers.length+'장 / 오버레이 '+a.overlays.length+'장\n헤더: '+a.headers.join(', ')+'\n오버레이: '+a.overlays.join(', '):'\n기존 공통 이미지 설정 사용';
+   const completed=jobs.filter(j=>old[jobHistoryKey(j)]?.status==='prepared').length;
    const republish=$('batchIncludeCompleted').checked;
    status('전체 선택 '+jobs.length+'곳 · 이전 시작 확인 '+completed+'곳 · 이번 처리 '+(republish?jobs.length:jobs.length-completed)+'곳 · 기존 기록 제외 '+(republish?0:completed)+'곳 · 재배포 '+(republish?completed:0)+'곳\n'+
-     jobs.map(j=>j.shortName).join(', ')+'\n'+formatPreview(jobs)+
+     jobs.map(j=>j.shortName).join(', ')+'\n'+formatPreview(jobs)+imageInfo+
      '\n주의: 시작 확인 이력만으로 실제 게시 완료나 헤더 이미지 변경 여부를 확인할 수 없습니다.');
   }catch(e){status(e.message,true);}
  });
@@ -714,12 +667,12 @@ function init(){
   try{
    const jobs=getJobs(),saved=await history();
    const errors=jobs.filter(j=>{
-     const rec=saved[cityKey(j.provinceShort,j.formalName)]||{};
+     const rec=saved[jobHistoryKey(j)]||{};
      return ['running','review'].includes(rec.status)||(Array.isArray(rec.previousRuns)&&rec.previousRuns.length>0);
    });
    if(!errors.length)return status('선택한 도시에서 이전 실패·중단 이력이 발견되지 않았습니다.');
    const details=errors.map(j=>{
-     const item=saved[cityKey(j.provinceShort,j.formalName)]||{};
+     const item=saved[jobHistoryKey(j)]||{};
      const previous=(Array.isArray(item.previousRuns)?item.previousRuns:[]).map((entry,i)=>
        '이전 '+(i+1)+'회 · '+(entry.failedAt||entry.startedAt||'시간 미상')+'\n'+String(entry.error||'중단')).join('\n');
      const current=['running','review'].includes(item.status)
@@ -738,14 +691,15 @@ function init(){
  $('batchHistoryReset').addEventListener('click',async()=>{
   if(busy)return;
   try{
-   const jobs=getJobs(),saved=await history(),affected=jobs.filter(j=>saved[cityKey(j.provinceShort,j.formalName)]);
+   const jobs=getJobs(),saved=await history(),affected=jobs.filter(j=>saved[jobHistoryKey(j)]);
    if(!affected.length)return status('선택한 도시의 기존 이력이 없습니다.');
    if(!confirm('중복 등록 주의!\n\n다음 '+affected.length+'개 도시의 일괄배포 이력을 초기화합니다:\n'+affected.map(j=>j.formalName).join(', ')+
      '\n\n티모에서 기존 캠페인 및 자료 등록 여부를 직접 확인했습니까? 동일 도시가 다시 생성될 수 있습니다.'))return;
-   for(const j of affected)delete saved[cityKey(j.provinceShort,j.formalName)];
+   for(const j of affected)delete saved[jobHistoryKey(j)];
    await saveHistory(saved);status('선택 도시 '+affected.length+'곳의 기록을 초기화했습니다. 중복 생성에 주의하세요.');
   }catch(e){status(e.message,true);}
  });
+ $('batchPhone').addEventListener('change',()=>{if(!busy)status(batchPhone()?'번호별 배포: '+batchPhone()+' · 선택 지역과 이미지 세트를 미리보기로 확인하세요.':'기존 일반 배포 모드 · 기존 공통 이미지 설정 사용');});
  $('batchStart').addEventListener('click',run);
  $('batchStop').addEventListener('click',()=>{stopRequested=true;status('현재 도시 작업이 끝난 뒤 일괄 처리를 중단합니다.');});
  chrome.storage.local.get([POPKEY,MIXKEY,SETKEY]).then(async data=>{
